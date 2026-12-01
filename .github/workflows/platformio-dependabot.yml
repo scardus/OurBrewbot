@@ -49,7 +49,7 @@ jobs:
       # to a commit SHA rather than the mutable v1 tag. Bump the SHA and the
       # version comment together.
       - name: Run PlatformIO Dependabot
-        uses: peterus/platformio_dependabot@ee459e446a090c4894b1354a3b85bc064797fd2b # v1.2.0
+        uses: peterus/platformio_dependabot@880fea6fe1a40f6c01289cea303a2900a6eb9c1b # v1.4.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
