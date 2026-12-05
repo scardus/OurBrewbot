@@ -48,8 +48,11 @@ jobs:
       # Third-party Docker action holding a write-capable token, so it is pinned
       # to a commit SHA rather than the mutable v1 tag. Bump the SHA and the
       # version comment together.
+      # Stay on v1.3.0: from v1.4.0 the action runs a prebuilt image from a
+      # mutable GHCR tag, so the SHA pin would no longer pin the code that
+      # runs with the token. v1.3.0 still builds from its own Dockerfile.
       - name: Run PlatformIO Dependabot
-        uses: peterus/platformio_dependabot@ee459e446a090c4894b1354a3b85bc064797fd2b # v1.2.0
+        uses: peterus/platformio_dependabot@222ff83e26f854f47ac42677ae600a58f229614c # v1.3.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
