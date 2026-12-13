@@ -4,6 +4,14 @@ Replacement firmware for the MyBrewbot ESP8266 fermentation controller.
 
 ---
 
+## Support
+
+If my project saved you some time or kept a piece of kit out of landfill, buying me a coffee (or a pint) helps fund components, test gear, and late-night debugging:
+
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/scardus)
+
+---
+
 ## What this does
 
 The original firmware depended on `mybrewbot.co.uk` for cloud storage, the Blynk App, and OTA updates. All of those are now dead.
