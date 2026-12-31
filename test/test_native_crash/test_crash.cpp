@@ -142,14 +142,10 @@ static CrashRecord readCrashRecord() {
   return rec;
 }
 
-static CheckpointRecord readCheckpointRecord() {
-  CheckpointRecord rec = {};
-  ESP.rtcUserMemoryRead(CHECKPOINT_OFFSET, reinterpret_cast<uint32_t*>(&rec), sizeof(rec));
-  return rec;
-}
-
 void setUp(void) {
   espTestClearRtc();
+  startTrace(1);
+  g_rtcWrites = 0;
   espTestSetResetReason(REASON_DEFAULT_RST);
   s_logCount   = 0;
   s_lastModule = 0xFF;   // the value the firmware boots with
@@ -223,40 +219,67 @@ static void test_unknown_module_id_degrades_to_a_placeholder(void) {
 // CHECKPOINT BREADCRUMB
 // ============================================================
 
-static void test_checkpoint_writes_the_module_with_its_magic(void) {
-  checkpoint(CP_FERM);
-  CheckpointRecord rec = readCheckpointRecord();
-  TEST_ASSERT_EQUAL_HEX32(CP_MAGIC, rec.magic);
-  TEST_ASSERT_EQUAL_UINT32(CP_FERM, rec.module);
-}
-
-// The very first call must always write: s_lastModule starts at 0xFF, outside
-// the enum, so even checkpoint(CP_INIT) with its module value of 0 isn't
-// mistaken for "unchanged".
-static void test_first_checkpoint_writes_even_for_module_zero(void) {
+static void test_one_write_per_transition_including_init(void) {
   checkpoint(CP_INIT);
-  CheckpointRecord rec = readCheckpointRecord();
-  TEST_ASSERT_EQUAL_HEX32(CP_MAGIC, rec.magic);
-  TEST_ASSERT_EQUAL_UINT32(CP_INIT, rec.module);
-}
-
-// The dedupe is what makes this cheap enough to call on every loop pass -
-// without it the RTC would be written thousands of times a second.
-static void test_repeat_checkpoint_for_the_same_module_does_not_rewrite(void) {
-  checkpoint(CP_TILT);
-  espTestClearRtc();          // any subsequent write would show up here
-  checkpoint(CP_TILT);
-  CheckpointRecord rec = readCheckpointRecord();
-  TEST_ASSERT_EQUAL_HEX32(0, rec.magic);
-}
-
-static void test_checkpoint_writes_again_when_the_module_changes(void) {
-  checkpoint(CP_TILT);
-  espTestClearRtc();
+  checkpoint(CP_INIT);
   checkpoint(CP_MQTT);
-  CheckpointRecord rec = readCheckpointRecord();
-  TEST_ASSERT_EQUAL_HEX32(CP_MAGIC, rec.magic);
-  TEST_ASSERT_EQUAL_UINT32(CP_MQTT, rec.module);
+  TEST_ASSERT_EQUAL_UINT(2, g_rtcWrites);
+  espTestSetResetReason(REASON_WDT_RST);
+  crashCaptureBoot();
+  TEST_ASSERT_EQUAL_UINT8(2, g_lastCrash.traceCount);
+  TEST_ASSERT_EQUAL_UINT8(CP_INIT, g_lastCrash.trace[1].module);
+  TEST_ASSERT_EQUAL_UINT8(CP_MQTT, g_lastCrash.lastModule);
+  TEST_ASSERT_FALSE(g_lastCrash.traceGap);
+}
+
+static void test_ring_wrap_preserves_neighbours_and_time_deltas(void) {
+  memset(g_espRtcMem + 400, 0xab, 12);
+  s_nextSequence = 65520;
+  for (unsigned i = 0; i < 24; ++i) {
+    s_millis = 0xfffffff0u + i;
+    checkpoint(i % 2 ? CP_WEB : CP_MQTT);
+  }
+  espTestSetResetReason(REASON_WDT_RST);
+  crashCaptureBoot();
+  TEST_ASSERT_EQUAL_UINT8(16, g_lastCrash.traceCount);
+  TEST_ASSERT_FALSE(g_lastCrash.traceGap);
+  for (int i = 0; i < 16; ++i) {
+    TEST_ASSERT_EQUAL_UINT16(uint16_t(7-i), g_lastCrash.trace[i].sequence);
+    TEST_ASSERT_EQUAL_UINT32(i, g_lastCrash.trace[0].ms - g_lastCrash.trace[i].ms);
+  }
+  for (int i = 400; i < 412; ++i) TEST_ASSERT_EQUAL_HEX8(0xab, g_espRtcMem[i]);
+  crashCaptureBoot();
+  TEST_ASSERT_EQUAL_UINT8(0, g_lastCrash.traceCount);
+}
+
+static void test_torn_event_does_not_bridge_gap(void) {
+  espTestSetResetReason(REASON_WDT_RST);
+  checkpoint(CP_WEB);
+  g_rtcWriteLimit = 4;
+  s_millis = 100;
+  checkpoint(CP_TEMP_REQ_A);
+  checkpoint(CP_TEMP_REQ_A);
+  crashCaptureBoot();
+  TEST_ASSERT_TRUE(g_lastCrash.traceGap);
+  TEST_ASSERT_EQUAL_UINT8(1, g_lastCrash.traceCount);
+  TEST_ASSERT_EQUAL_UINT16(2, g_lastCrash.trace[0].sequence);
+  TEST_ASSERT_EQUAL_UINT8(CP_TEMP_REQ_A, g_lastCrash.lastModule);
+}
+
+static void test_invalid_header_and_legacy_migration(void) {
+  espTestSetResetReason(REASON_WDT_RST);
+  checkpoint(CP_WEB);
+  g_espRtcMem[HEADER_OFFSET * 4] ^= 1;
+  crashCaptureBoot();
+  TEST_ASSERT_EQUAL_UINT8(0xff, g_lastCrash.lastModule);
+  checkpoint(CP_INIT);
+  CheckpointRecord old = {CP_MAGIC, CP_TEMP_REQ};
+  ESP.rtcUserMemoryWrite(CHECKPOINT_OFFSET, reinterpret_cast<uint32_t*>(&old), sizeof(old));
+  crashCaptureBoot();
+  TEST_ASSERT_EQUAL_UINT8(CP_TEMP_REQ, g_lastCrash.lastModule);
+  TEST_ASSERT_EQUAL_UINT8(0, g_lastCrash.traceCount);
+  crashCaptureBoot();
+  TEST_ASSERT_EQUAL_UINT8(0xff, g_lastCrash.lastModule);
 }
 
 // The two records must not overlap - CHECKPOINT_OFFSET is hand-derived from
@@ -795,10 +818,10 @@ int main(int, char**) {
   RUN_TEST(test_every_module_name_matches_its_enum_ordinal);
   RUN_TEST(test_unknown_module_id_degrades_to_a_placeholder);
 
-  RUN_TEST(test_checkpoint_writes_the_module_with_its_magic);
-  RUN_TEST(test_first_checkpoint_writes_even_for_module_zero);
-  RUN_TEST(test_repeat_checkpoint_for_the_same_module_does_not_rewrite);
-  RUN_TEST(test_checkpoint_writes_again_when_the_module_changes);
+  RUN_TEST(test_one_write_per_transition_including_init);
+  RUN_TEST(test_ring_wrap_preserves_neighbours_and_time_deltas);
+  RUN_TEST(test_torn_event_does_not_bridge_gap);
+  RUN_TEST(test_invalid_header_and_legacy_migration);
   RUN_TEST(test_checkpoint_write_does_not_disturb_the_crash_record);
 
   RUN_TEST(test_power_on_reset_logs_nothing);

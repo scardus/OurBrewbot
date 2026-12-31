@@ -39,6 +39,8 @@ static uint32_t g_espRandom    = 0x1234ABCD;
 // tested with real backing store. Offsets are in 4-byte blocks and sizes in
 // bytes, matching the core's API.
 #define RTC_USER_MEM_BYTES 512
+static int g_rtcWriteLimit = -1;  // simulate a failed or partial next write
+static unsigned g_rtcWrites = 0;
 static uint8_t g_espRtcMem[RTC_USER_MEM_BYTES];
 
 class EspClass {
@@ -70,6 +72,12 @@ public:
   }
   bool rtcUserMemoryWrite(uint32_t offset, uint32_t* src, size_t size) {
     if (offset * 4 + size > RTC_USER_MEM_BYTES) return false;
+    ++g_rtcWrites;
+    if (g_rtcWriteLimit >= 0 && size_t(g_rtcWriteLimit) < size) {
+      memcpy(g_espRtcMem + offset * 4, src, g_rtcWriteLimit);
+      g_rtcWriteLimit = -1;
+      return false;
+    }
     memcpy(g_espRtcMem + offset * 4, src, size);
     return true;
   }

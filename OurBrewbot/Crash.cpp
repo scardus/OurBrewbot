@@ -17,14 +17,9 @@
 /*
  * Crash.cpp — Exception stack capture + main-loop checkpoint breadcrumb.
  *
- * Two RTC slots:
- *   - CrashRecord at offset 0  (filled by custom_crash_callback on exception)
- *   - CheckpointRecord at offset 53 (updated by loop() via checkpoint())
- * (DoubleReset.cpp keeps its marker at word 100, clear of both.)
- *
- * The crash record additionally carries the last checkpoint value, so an
- * exception dump is self-contained. The standalone CheckpointRecord covers
- * the hardware-watchdog case where the exception callback never fires.
+ * RTC words 0-52 hold the exception record. Words 53-54 are reserved
+ * for legacy firmware. The trace uses 55-98, below DoubleReset (100)
+ * and OriginalConfig (101-102), outside the eboot command area.
  */
 
 #include "Crash.h"
@@ -118,6 +113,86 @@ const char* moduleName(uint32_t id) {
   return (id < MODULE_COUNT) ? MODULE_NAMES[id] : "?";
 }
 
+constexpr uint32_t TRACE_MAGIC = 0x54524301;  // change with the layout
+constexpr uint32_t HEADER_OFFSET = 55;
+constexpr uint32_t EVENT_OFFSET = 59;
+constexpr uint32_t HEALTH_OFFSET = 91;
+struct TraceHeader {
+  uint32_t magic, generation, inverse, endMagic;
+};
+static_assert(CHECKPOINT_OFFSET + sizeof(CheckpointRecord)/4 == HEADER_OFFSET, "legacy overlap");
+static_assert(HEADER_OFFSET + sizeof(TraceHeader)/4 == EVENT_OFFSET, "header overlap");
+static_assert(sizeof(TraceEvent) == 8 && alignof(TraceEvent) == 4, "RTC event layout");
+static_assert(EVENT_OFFSET + 2 * TRACE_COUNT == HEALTH_OFFSET, "trace overlap");
+static_assert(HEALTH_OFFSET + 8 <= 100, "double reset overlap");
+static_assert(MODULE_COUNT == CP_TEMP_REQ_DONE + 1, "missing checkpoint name");
+
+uint32_t s_generation;
+uint16_t s_nextSequence;
+bool s_traceReady;
+bool s_retryCheckpoint;
+
+// Cheap folded checksum for accidental corruption. The slot is also checked
+// against the sequence at recovery. A zero-filled slot is never an event.
+uint8_t eventCheck(const TraceEvent& e, uint32_t generation) {
+  uint32_t x = (e.ms ^ generation) * 0x9e3779b1u;
+  x ^= (uint32_t(e.sequence) << 8) | e.module;
+  x ^= x >> 16;
+  const uint8_t check = uint8_t(x ^ (x >> 8));
+  return check ? check : 1;
+}
+
+void startTrace(uint32_t generation) {
+  s_lastModule = 0xFF;
+  s_retryCheckpoint = false;
+  s_generation = generation;
+  s_nextSequence = 0;
+  TraceHeader header = {TRACE_MAGIC, generation, ~generation, ~TRACE_MAGIC};
+  // Invalidate the header first. A reset during clearing cannot join two boots.
+  uint32_t zeros[HEALTH_OFFSET + 8 - EVENT_OFFSET] = {};
+  s_traceReady = ESP.rtcUserMemoryWrite(HEADER_OFFSET, zeros, 4)
+    && ESP.rtcUserMemoryWrite(EVENT_OFFSET, zeros, sizeof(zeros))
+    && ESP.rtcUserMemoryWrite(HEADER_OFFSET, reinterpret_cast<uint32_t*>(&header), sizeof(header));
+}
+
+void recoverTrace(CrashInfo& crash, uint32_t generation) {
+  TraceEvent slots[TRACE_COUNT];
+  if (!ESP.rtcUserMemoryRead(EVENT_OFFSET, reinterpret_cast<uint32_t*>(slots), sizeof(slots))) {
+    crash.traceGap = true;
+    return;
+  }
+  uint16_t newest = 0;
+  unsigned valid = 0;
+  for (unsigned i = 0; i < TRACE_COUNT; ++i) {
+    TraceEvent& e = slots[i];
+    if (!e.check && !e.ms && !e.sequence && !e.module) continue;
+    if (e.module >= MODULE_COUNT || e.sequence % TRACE_COUNT != i ||
+        e.check != eventCheck(e, generation)) {
+      e.check = 0;
+      crash.traceGap = true;
+      continue;
+    }
+    if (!valid || uint16_t(e.sequence - newest) < 0x8000u) newest = e.sequence;
+    ++valid;
+  }
+  // A ring can span at most 16 consecutive sequence values, even at wrap.
+  for (const auto& e : slots) {
+    if (e.check && uint16_t(newest - e.sequence) >= TRACE_COUNT) {
+      crash.traceGap = true;
+      return;
+    }
+  }
+  while (crash.traceCount < valid) {
+    const uint16_t expected = newest - crash.traceCount;
+    const auto& e = slots[expected % TRACE_COUNT];
+    if (!e.check || e.sequence != expected) break;
+    crash.trace[crash.traceCount++] = e;
+  }
+  if (crash.traceCount != valid || (valid < TRACE_COUNT && valid && newest != valid - 1))
+    crash.traceGap = true;
+  if (crash.traceCount) crash.lastModule = crash.trace[0].module;
+}
+
 // Where the loop stack got deepest before a crash, as text for the log and the
 // crash report, e.g. "WEB /iSpindel" or "MQTT_PUB". Anything other than a
 // letter, digit or one of " /._-" becomes '?' - RTC memory can hold anything
@@ -165,11 +240,19 @@ void crashNoteRssi(int32_t rssi) {
 // this definition - hence the suppression rather than a real removal.
 // cppcheck-suppress unusedFunction
 void checkpoint(uint8_t module) {
-  if (module == s_lastModule) return;
+  if (module == s_lastModule && !s_retryCheckpoint) return;
   stackCheck(s_lastModule, nullptr);   // did the subsystem that just ran go deeper?
   s_lastModule = module;
-  CheckpointRecord rec = { CP_MAGIC, module };
-  ESP.rtcUserMemoryWrite(CHECKPOINT_OFFSET, reinterpret_cast<uint32_t*>(&rec), sizeof(rec));
+  if (!s_traceReady) {
+    CheckpointRecord legacy = {CP_MAGIC, module};
+    s_retryCheckpoint = !ESP.rtcUserMemoryWrite(CHECKPOINT_OFFSET,
+        reinterpret_cast<uint32_t*>(&legacy), sizeof(legacy));
+    return;
+  }
+  TraceEvent e = {millis(), s_nextSequence++, module, 0};
+  e.check = eventCheck(e, s_generation);
+  const uint32_t offset = EVENT_OFFSET + 2 * (e.sequence % TRACE_COUNT);
+  s_retryCheckpoint = !ESP.rtcUserMemoryWrite(offset, reinterpret_cast<uint32_t*>(&e), sizeof(e));
 }
 
 // Called before any subsystem can overwrite the previous boot's evidence.
@@ -190,6 +273,22 @@ void crashCaptureBoot() {
     ESP.rtcUserMemoryRead(CHECKPOINT_OFFSET, reinterpret_cast<uint32_t*>(&cpRec), sizeof(cpRec))
     && cpRec.magic == CP_MAGIC && cpRec.module < MODULE_COUNT;
   ESP.rtcUserMemoryWrite(CHECKPOINT_OFFSET, &zero, sizeof(zero));
+  TraceHeader header = {};
+  const bool haveHeader = ESP.rtcUserMemoryRead(HEADER_OFFSET,
+    reinterpret_cast<uint32_t*>(&header), sizeof(header))
+    && header.magic == TRACE_MAGIC && header.endMagic == ~TRACE_MAGIC
+    && header.generation == ~header.inverse;
+  // A legacy firmware boot after rollback may leave an older ring intact.
+  if (haveHeader && !haveCp && !haveCrash &&
+      (ri->reason == REASON_WDT_RST || ri->reason == REASON_SOFT_WDT_RST ||
+       ri->reason == REASON_EXCEPTION_RST || ri->reason == REASON_SOFT_RESTART)) {
+    recoverTrace(g_lastCrash, header.generation);
+  }
+#ifdef BASIC_CHECKPOINTS
+  s_traceReady = false;
+#else
+  startTrace(haveHeader ? header.generation + 1 : 1);
+#endif
   if (ri->reason != REASON_WDT_RST && ri->reason != REASON_EXCEPTION_RST &&
       ri->reason != REASON_SOFT_WDT_RST && ri->reason != REASON_SOFT_RESTART) return;
   g_lastCrash.valid = haveCrash || ri->reason != REASON_SOFT_RESTART;
@@ -263,6 +362,12 @@ void crashLogPendingDeferred() {
               ff.cause, ff.epc, ff.a0, ff.sp, ff.excvaddr, ff.ps);
     }
     return;
+  }
+  if (crashRec.traceGap) logMsgL(SYSLOG_ERR, "DEFERRED [SYS] Incomplete RTC trace");
+  for (int i = crashRec.traceCount - 1; i >= 0; --i) {
+    const auto& e = crashRec.trace[i];
+    logMsgL(SYSLOG_ERR, "DEFERRED [SYS] Trace #%u at %u ms: %s",
+            (unsigned)e.sequence, e.ms, moduleName(e.module));
   }
   if (crashRec.lastModule != 0xFF) {
     logMsgL(SYSLOG_ERR,

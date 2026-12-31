@@ -28,9 +28,7 @@
  *  2. Hardware-watchdog trap (cause 1 / REASON_WDT_RST). The exception
  *     callback does NOT fire for hw-watchdog resets — the chip just resets
  *     when the loop fails to service the WDT for ~6s. To recover *some*
- *     post-mortem info, loop() drops a 1-byte "I'm currently in subsystem X"
- *     breadcrumb into a separate RTC slot via checkpoint(); after a hw-wdt
- *     reset we log that on the way back up.
+ *     post-mortem info, checkpoint() records recent transitions in RTC memory.
  *
  * Both records are mirrored via the standard DEFERRED syslog path by
  * crashLogPendingDeferred(), gated on an unexpected reset reason so clean
@@ -73,10 +71,21 @@ enum : uint8_t {
 
 #define CRASH_STACK_WORDS 24   // stack words captured by the crash handler
 
+constexpr uint8_t TRACE_COUNT = 16;
+struct TraceEvent {
+  uint32_t ms;
+  uint16_t sequence;
+  uint8_t module;
+  uint8_t check;
+};
+
 // A crash found at boot, kept for the crash report upload (CrashReport.cpp).
 // Filled in by crashCaptureBoot(). `valid` stays false after a normal
 // boot or an intentional restart (OTA, /reboot), so only real faults are sent.
 struct CrashInfo {
+  TraceEvent trace[TRACE_COUNT];  // newest first, contiguous suffix only
+  uint8_t traceCount;
+  bool traceGap;                  // missing, corrupt or ambiguous evidence
   bool     valid;
   bool     haveRegisters;   // false when only the checkpoint is known (e.g. hardware watchdog)
   uint8_t  resetCode;       // the boot's reset reason (REASON_*)

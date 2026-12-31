@@ -251,7 +251,7 @@ void loop() {
   pressureLoop();      // advances local ADC readings without waiting
 
   // Handle web server requests, BLE sniff mode timeout, mDNS, and MQTT client loop.
-  // checkpoint() drops a one-byte breadcrumb to RTC so a hardware-watchdog reset
+  // checkpoint() writes a timed event to RTC so a hardware-watchdog reset
   // (which bypasses custom_crash_callback) records the last observed transition.
   checkpoint(CP_WEB);          g_webServer.handleClient();
                                wifiLoop();   // only does anything while WiFi is down
