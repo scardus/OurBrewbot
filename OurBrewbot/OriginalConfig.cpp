@@ -82,7 +82,7 @@ bool originalConfigConverted() { return s_converted; }
 
 #define ORIG_MAX_ATTEMPTS 3
 
-// RTC memory words 101-102. Crash.cpp uses words 0-54 and DoubleReset.cpp word 100.
+// RTC memory words 101-102. Crash.cpp uses words 0-98 and DoubleReset.cpp word 100.
 static const uint32_t ORIG_RETRY_OFFSET = 101;
 // Any other value - including whatever RTC memory holds after a power cut -
 // means no failed attempts yet

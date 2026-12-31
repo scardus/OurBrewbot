@@ -203,11 +203,14 @@ bool scanBuses() {
 // The caller is responsible for waiting at least the conversion time
 // (94 << (resolution-9)) ms before calling readTempResults().
 void requestTempConversion() {
+  checkpoint(CP_TEMP_REQ_A);
   g_sensors1.setWaitForConversion(false);
   g_sensors1.requestTemperatures();
 
+  checkpoint(CP_TEMP_REQ_B);
   g_sensors2.setWaitForConversion(false);
   g_sensors2.requestTemperatures();
+  checkpoint(CP_TEMP_REQ_DONE);
 }
 
 // 85.0 C is the value a DS18B20 holds from power-on until its first
@@ -296,6 +299,7 @@ void readTempResults() {
 // probe starts with no reading - see loadProbeConfig()).
 void readTemperaturesNow() {
   requestTempConversion();
+  checkpoint(CP_INIT_READ);
   delay(94u << (g_globalConfig.resolution - 9));   // 9 bit = 94 ms ... 12 bit = 752 ms, as in loop()
   readTempResults();
 }
@@ -368,7 +372,6 @@ void temperaturesLoop() {
   // later pass.
   if (!s_conversionPending && now - s_lastRequestMs >= TEMPS_INTERVAL_MS) {
     s_lastRequestMs = now;
-    checkpoint(CP_TEMP_REQ);
     requestTempConversion();
     s_conversionPending = true;
     s_requestedAtMs     = millis();

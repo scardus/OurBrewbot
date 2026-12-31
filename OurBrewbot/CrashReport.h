@@ -30,8 +30,9 @@
  * stack_free is the least loop stack left at any point before the crash, and
  * stack_at the subsystem (and web URL) that took it there - see StackCheck.cpp.
  *
- * A hardware watchdog report has only id, v, build, reset and last - the
- * crash handler never runs for one, so there are no registers or stack.
+ * A watchdog report has id, v, build, reset, last and optional wd (trace
+ * and sampled health). LEGACY_CRASH_REPORTS omits wd. A hardware
+ * watchdog bypasses the crash handler, so no register dump is available.
  *
  * The queue is a file so that reports survive until WiFi is available - even
  * through more crashes and reboots. It holds at most 5; saving a sixth deletes

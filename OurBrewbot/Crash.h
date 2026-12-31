@@ -28,9 +28,7 @@
  *  2. Hardware-watchdog trap (cause 1 / REASON_WDT_RST). The exception
  *     callback does NOT fire for hw-watchdog resets — the chip just resets
  *     when the loop fails to service the WDT for ~6s. To recover *some*
- *     post-mortem info, loop() drops a 1-byte "I'm currently in subsystem X"
- *     breadcrumb into a separate RTC slot via checkpoint(); after a hw-wdt
- *     reset we log that on the way back up.
+ *     post-mortem info, checkpoint() records recent transitions in RTC memory.
  *
  * Both records are mirrored via the standard DEFERRED syslog path by
  * crashLogPendingDeferred(), gated on an unexpected reset reason so clean
@@ -46,7 +44,7 @@
 
 // Subsystem IDs for the main-loop checkpoint breadcrumb. New entries MUST
 // be appended (existing values are persisted in RTC across a reset and
-// referenced by post-mortem logs).
+// referenced by post-mortem logs). Keep the website Worker TRACE_NAMES in sync.
 enum : uint8_t {
   CP_INIT       = 0,
   CP_WEB        = 1,
@@ -66,18 +64,41 @@ enum : uint8_t {
   CP_UPDATE     = 15,
   CP_CRASH_RPT  = 16,
   CP_NOTIFY     = 17,
+  CP_INIT_FS, CP_INIT_CONFIG, CP_INIT_PROBES, CP_INIT_READ,
+  CP_INIT_BLE, CP_INIT_WIFI, CP_INIT_WEB, CP_INIT_MQTT,
+  CP_TEMP_REQ_A, CP_TEMP_REQ_B, CP_TEMP_REQ_DONE,
+  CP_LOOP_START, CP_POST_TEMP, CP_LOOP_END,
 };
 
 #define CRASH_STACK_WORDS 24   // stack words captured by the crash handler
 
+constexpr uint8_t TRACE_COUNT = 16;
+struct TraceEvent {
+  uint32_t ms;
+  uint16_t sequence;
+  uint8_t module;
+  uint8_t check;
+};
+
+struct HealthSample {
+  uint32_t ms, uptimeSec, heap, largest, stackFree, maxLoopMs;
+  int32_t rssi;
+  uint32_t check;
+};
+
 // A crash found at boot, kept for the crash report upload (CrashReport.cpp).
-// Filled in by crashLogPendingDeferred(). `valid` stays false after a normal
+// Filled in by crashCaptureBoot(). `valid` stays false after a normal
 // boot or an intentional restart (OTA, /reboot), so only real faults are sent.
 struct CrashInfo {
+  HealthSample sample;
+  bool haveSample;
+  TraceEvent trace[TRACE_COUNT];  // newest first, contiguous suffix only
+  uint8_t traceCount;
+  bool traceGap;                  // missing, corrupt or ambiguous evidence
   bool     valid;
-  bool     haveRegisters;   // false when only the checkpoint is known (e.g. hardware watchdog)
+  bool     haveRegisters;   // false when no exception frame was recovered
   uint8_t  resetCode;       // the boot's reset reason (REASON_*)
-  uint8_t  lastModule;      // CP_* the loop was in, 0xFF if unknown
+  uint8_t  lastModule;      // last observed CP_* marker, 0xFF if unknown
   uint32_t reason;          // what the crash handler saw (254 = panic / heap-check hit)
   uint32_t exccause;
   uint32_t epc1, epc2, epc3, excvaddr, depc;
@@ -98,6 +119,8 @@ extern CrashInfo g_lastCrash;
 // can't safely ask the WiFi driver itself, so loop() hands it over once a
 // minute. Pass 0 when not connected.
 void crashNoteRssi(int32_t rssi);
+// Pass the existing loop start time. The interval includes SDK work between passes.
+void crashSampleLoop(uint32_t now);
 
 // Mark `module` as the currently-running subsystem. Cheap: skips the RTC
 // write when the module hasn't changed since the previous call. Call before
@@ -110,11 +133,7 @@ const char* checkpointName(uint32_t module);
 // The CP_* id last passed to checkpoint() - the subsystem running now.
 uint8_t checkpointCurrent();
 
-// Mirror any pending crash/checkpoint detail via the DEFERRED syslog path,
-// and copy it into g_lastCrash for the crash report. Call once from setup()
-// after WiFi + syslog are up - and also when syslog is off, so a crash is
-// still read and reported. Quiet on clean reboots (power-on, external reset);
-// logs detail only when the reset reason indicates a fault (exception, hw
-// watchdog, soft watchdog) or a software restart. Clears the crash magic on
-// success so the next boot does not re-log it.
+// Consume previous evidence before the first checkpoint of this boot.
+void crashCaptureBoot();
+// Log the captured copy once syslog is available.
 void crashLogPendingDeferred();
