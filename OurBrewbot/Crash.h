@@ -44,7 +44,7 @@
 
 // Subsystem IDs for the main-loop checkpoint breadcrumb. New entries MUST
 // be appended (existing values are persisted in RTC across a reset and
-// referenced by post-mortem logs).
+// referenced by post-mortem logs). Keep the website Worker TRACE_NAMES in sync.
 enum : uint8_t {
   CP_INIT       = 0,
   CP_WEB        = 1,
@@ -79,17 +79,25 @@ struct TraceEvent {
   uint8_t check;
 };
 
+struct HealthSample {
+  uint32_t ms, uptimeSec, heap, largest, stackFree, maxLoopMs;
+  int32_t rssi;
+  uint32_t check;
+};
+
 // A crash found at boot, kept for the crash report upload (CrashReport.cpp).
 // Filled in by crashCaptureBoot(). `valid` stays false after a normal
 // boot or an intentional restart (OTA, /reboot), so only real faults are sent.
 struct CrashInfo {
+  HealthSample sample;
+  bool haveSample;
   TraceEvent trace[TRACE_COUNT];  // newest first, contiguous suffix only
   uint8_t traceCount;
   bool traceGap;                  // missing, corrupt or ambiguous evidence
   bool     valid;
-  bool     haveRegisters;   // false when only the checkpoint is known (e.g. hardware watchdog)
+  bool     haveRegisters;   // false when no exception frame was recovered
   uint8_t  resetCode;       // the boot's reset reason (REASON_*)
-  uint8_t  lastModule;      // CP_* the loop was in, 0xFF if unknown
+  uint8_t  lastModule;      // last observed CP_* marker, 0xFF if unknown
   uint32_t reason;          // what the crash handler saw (254 = panic / heap-check hit)
   uint32_t exccause;
   uint32_t epc1, epc2, epc3, excvaddr, depc;
@@ -110,6 +118,8 @@ extern CrashInfo g_lastCrash;
 // can't safely ask the WiFi driver itself, so loop() hands it over once a
 // minute. Pass 0 when not connected.
 void crashNoteRssi(int32_t rssi);
+// Pass the existing loop start time. The interval includes SDK work between passes.
+void crashSampleLoop(uint32_t now);
 
 // Mark `module` as the currently-running subsystem. Cheap: skips the RTC
 // write when the module hasn't changed since the previous call. Call before

@@ -27,6 +27,7 @@
 #include "StackCheck.h"
 #include "Uptime.h"
 #include <Arduino.h>
+#include <algorithm>
 #include <ctype.h>            // isalnum
 #include <string.h>           // memcpy, strchr, strlcpy
 #include <user_interface.h>   // struct rst_info, REASON_* constants
@@ -124,6 +125,7 @@ static_assert(CHECKPOINT_OFFSET + sizeof(CheckpointRecord)/4 == HEADER_OFFSET, "
 static_assert(HEADER_OFFSET + sizeof(TraceHeader)/4 == EVENT_OFFSET, "header overlap");
 static_assert(sizeof(TraceEvent) == 8 && alignof(TraceEvent) == 4, "RTC event layout");
 static_assert(EVENT_OFFSET + 2 * TRACE_COUNT == HEALTH_OFFSET, "trace overlap");
+static_assert(sizeof(HealthSample) == 32, "RTC sample layout");
 static_assert(HEALTH_OFFSET + 8 <= 100, "double reset overlap");
 static_assert(MODULE_COUNT == CP_TEMP_REQ_DONE + 1, "missing checkpoint name");
 
@@ -176,11 +178,11 @@ void recoverTrace(CrashInfo& crash, uint32_t generation) {
     ++valid;
   }
   // A ring can span at most 16 consecutive sequence values, even at wrap.
-  for (const auto& e : slots) {
-    if (e.check && uint16_t(newest - e.sequence) >= TRACE_COUNT) {
-      crash.traceGap = true;
-      return;
-    }
+  if (std::any_of(slots, slots + TRACE_COUNT, [newest](const TraceEvent& e) {
+        return e.check && uint16_t(newest - e.sequence) >= TRACE_COUNT;
+      })) {
+    crash.traceGap = true;
+    return;
   }
   while (crash.traceCount < valid) {
     const uint16_t expected = newest - crash.traceCount;
@@ -191,6 +193,14 @@ void recoverTrace(CrashInfo& crash, uint32_t generation) {
   if (crash.traceCount != valid || (valid < TRACE_COUNT && valid && newest != valid - 1))
     crash.traceGap = true;
   if (crash.traceCount) crash.lastModule = crash.trace[0].module;
+}
+
+uint32_t sampleCheck(const HealthSample& sample, uint32_t generation) {
+  uint32_t hash = generation ^ TRACE_MAGIC;
+  const auto* bytes = reinterpret_cast<const uint8_t*>(&sample);
+  for (size_t i = 0; i < sizeof(sample) - 4; ++i)
+    hash = (hash ^ bytes[i]) * 16777619u;
+  return hash | 1;
 }
 
 // Where the loop stack got deepest before a crash, as text for the log and the
@@ -234,6 +244,36 @@ uint8_t checkpointCurrent() {
 // cppcheck-suppress unusedFunction
 void crashNoteRssi(int32_t rssi) {
   s_lastRssi = rssi;
+}
+
+// One bounded sample per five seconds. No allocation, logging or WiFi calls.
+// cppcheck-suppress unusedFunction
+void crashSampleLoop(uint32_t now) {
+  if (!s_traceReady) return;
+  static bool started = false;
+  static uint32_t previous, sampled, longest;
+  if (started) {
+    const uint32_t interval = now - previous;
+    if (interval > longest) longest = interval;
+  }
+  previous = now;
+  if (started && now - sampled < 5000) return;
+  started = true;
+  sampled = now;
+  HealthSample sample = {};
+  sample.ms = now;
+  sample.uptimeSec = uptimeSeconds();
+  sample.heap = ESP.getFreeHeap();
+  sample.largest = ESP.getMaxFreeBlockSize();
+  sample.maxLoopMs = longest;
+  longest = 0;
+  uint8_t module;
+  const char* where;
+  stackLowest(sample.stackFree, module, where);
+  sample.rssi = s_lastRssi;
+  sample.check = sampleCheck(sample, s_generation);
+  // A failed write leaves either an older timestamped sample or an invalid one.
+  ESP.rtcUserMemoryWrite(HEALTH_OFFSET, reinterpret_cast<uint32_t*>(&sample), sizeof(sample));
 }
 
 // Called from loop() in OurBrewbot.cpp, which cppcheck does not connect to
@@ -283,6 +323,10 @@ void crashCaptureBoot() {
       (ri->reason == REASON_WDT_RST || ri->reason == REASON_SOFT_WDT_RST ||
        ri->reason == REASON_EXCEPTION_RST || ri->reason == REASON_SOFT_RESTART)) {
     recoverTrace(g_lastCrash, header.generation);
+    auto& sample = g_lastCrash.sample;
+    g_lastCrash.haveSample = ESP.rtcUserMemoryRead(HEALTH_OFFSET,
+        reinterpret_cast<uint32_t*>(&sample), sizeof(sample))
+      && sample.check == sampleCheck(sample, header.generation);
   }
 #ifdef BASIC_CHECKPOINTS
   s_traceReady = false;
@@ -313,7 +357,6 @@ void crashCaptureBoot() {
     g_lastCrash.rssi          = crashRec.rssi;
     g_lastCrash.haveFirstFault = haveFirstFault;
     if (haveFirstFault) g_lastCrash.firstFault = crashRec.firstFault;
-
   } else if (haveCp) {
     g_lastCrash.lastModule = cpRec.module;
   }
@@ -345,7 +388,6 @@ void crashLogPendingDeferred() {
               crashRec.stack[i+4], crashRec.stack[i+5], crashRec.stack[i+6], crashRec.stack[i+7]);
     }
     // How close the loop stack came to overflowing before the crash
-
     logMsgL(SYSLOG_ERR,
             "DEFERRED [SYS] Loop stack low: %u bytes left, after %s",
             crashRec.stackFree, crashRec.stackAt);
@@ -363,11 +405,17 @@ void crashLogPendingDeferred() {
     }
     return;
   }
+  if (crashRec.haveSample) {
+    const auto& h = crashRec.sample;
+    logMsgL(SYSLOG_ERR,
+            "DEFERRED [SYS] Sample at %u ms: uptime %u s, heap %u, largest %u, stack min %u, max loop %u ms, cached RSSI %d",
+            h.ms, h.uptimeSec, h.heap, h.largest, h.stackFree, h.maxLoopMs, (int)h.rssi);
+  }
   if (crashRec.traceGap) logMsgL(SYSLOG_ERR, "DEFERRED [SYS] Incomplete RTC trace");
   for (int i = crashRec.traceCount - 1; i >= 0; --i) {
     const auto& e = crashRec.trace[i];
     logMsgL(SYSLOG_ERR, "DEFERRED [SYS] Trace #%u at %u ms: %s",
-            (unsigned)e.sequence, e.ms, moduleName(e.module));
+            (unsigned)e.sequence, e.ms, checkpointName(e.module));
   }
   if (crashRec.lastModule != 0xFF) {
     logMsgL(SYSLOG_ERR,

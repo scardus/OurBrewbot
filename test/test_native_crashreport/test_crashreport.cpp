@@ -57,6 +57,7 @@ static uint8_t s_lastCheckpoint = 0xFF;
 void checkpoint(uint8_t module) { s_lastCheckpoint = module; }
 const char* checkpointName(uint32_t module) {
   if (module == CP_MQTT_PEND) return "MQTT_PEND";
+  if (module == CP_TEMP_REQ_DONE) return "TEMP_REQ_DONE";
   if (module == CP_MDNS) return "MDNS";
   return "?";
 }
@@ -229,7 +230,7 @@ static void test_unknown_rssi_is_left_out(void) {
 static void test_the_longest_report_fits_the_buffer(void) {
   stageException();
   g_lastCrash.resetCode  = 255;
-  g_lastCrash.lastModule = CP_PROBE_SCAN;                   // longest name
+  g_lastCrash.lastModule = CP_TEMP_REQ_DONE;                // longest name
   g_lastCrash.reason     = 0xFFFFFFFF;
   g_lastCrash.exccause   = 0xFFFFFFFF;
   g_lastCrash.epc1 = g_lastCrash.epc2 = g_lastCrash.epc3 = 0xFFFFFFFF;
@@ -262,6 +263,36 @@ static void test_watchdog_report_has_no_registers_or_stack(void) {
   TEST_ASSERT_TRUE(doc["stack"].isNull());
   TEST_ASSERT_TRUE(doc["stack_free"].isNull());
   TEST_ASSERT_TRUE(doc["uptime"].isNull());
+}
+
+static void test_extended_watchdog_and_legacy_fallback(void) {
+  stageWatchdog();
+  g_lastCrash.lastModule = CP_TEMP_REQ_DONE;
+  g_lastCrash.traceCount = TRACE_COUNT;
+  g_lastCrash.traceGap = true;
+  for (unsigned i = 0; i < TRACE_COUNT; ++i)
+    g_lastCrash.trace[i] = {i, uint16_t(16-i), CP_TEMP_REQ_DONE, 1};
+  g_lastCrash.haveSample = true;
+  g_lastCrash.sample = {0xfffffff0u, UINT32_MAX, UINT32_MAX, UINT32_MAX,
+                        UINT32_MAX, UINT32_MAX, -128, 1};
+  char out[CRASH_REPORT_MAX_BYTES];
+  TEST_ASSERT_TRUE(buildCrashReportJson(g_lastCrash, out, sizeof(out)));
+  JsonDocument doc;
+  TEST_ASSERT_FALSE(deserializeJson(doc, out));
+  TEST_ASSERT_EQUAL_UINT(16, doc["wd"]["events"].size());
+  TEST_ASSERT_TRUE(doc["wd"]["events"][0][1].isNull());
+  TEST_ASSERT_EQUAL_UINT32(UINT32_MAX, doc["wd"]["events"][1][1].as<uint32_t>());
+  TEST_ASSERT_EQUAL_UINT32(16, doc["wd"]["sample"]["age"].as<uint32_t>());
+  TEST_ASSERT_TRUE(doc["wd"]["gap"].as<bool>());
+  crashReportBootSave();
+  TEST_ASSERT_FALSE(loopAt(0));
+  TEST_ASSERT_TRUE(loopAt(2 * MIN));
+  TEST_ASSERT_EQUAL_STRING(out, g_httpTest.body);
+
+  TEST_ASSERT_TRUE(buildCrashReportJson(g_lastCrash, out, 150));
+  TEST_ASSERT_FALSE(deserializeJson(doc, out));
+  TEST_ASSERT_TRUE(doc["wd"].isNull());
+  TEST_ASSERT_EQUAL_STRING("TEMP_REQ_DONE", doc["last"].as<const char*>());
 }
 
 static void test_report_that_does_not_fit_is_refused(void) {
@@ -538,6 +569,7 @@ int main(int argc, char** argv) {
   RUN_TEST(test_report_without_a_first_fault_leaves_it_out);
   RUN_TEST(test_the_longest_report_fits_the_buffer);
   RUN_TEST(test_watchdog_report_has_no_registers_or_stack);
+  RUN_TEST(test_extended_watchdog_and_legacy_fallback);
   RUN_TEST(test_report_that_does_not_fit_is_refused);
 
   RUN_TEST(test_nothing_is_saved_or_sent_after_a_normal_boot);

@@ -219,6 +219,27 @@ static void test_unknown_module_id_degrades_to_a_placeholder(void) {
 // CHECKPOINT BREADCRUMB
 // ============================================================
 
+static void test_health_sample_interval_wrap_and_corruption(void) {
+  espTestSetResetReason(REASON_WDT_RST);
+  crashNoteRssi(-65);
+  s_stubStackFree = 512;
+  crashSampleLoop(0xfffffff0u);
+  crashSampleLoop(0);
+  TEST_ASSERT_EQUAL_UINT(1, g_rtcWrites);
+  crashSampleLoop(4984);
+  TEST_ASSERT_EQUAL_UINT(2, g_rtcWrites);
+  crashCaptureBoot();
+  TEST_ASSERT_TRUE(g_lastCrash.haveSample);
+  TEST_ASSERT_EQUAL_UINT32(4984, g_lastCrash.sample.maxLoopMs);
+  TEST_ASSERT_EQUAL_UINT32(512, g_lastCrash.sample.stackFree);
+  TEST_ASSERT_EQUAL_UINT32(12000, g_lastCrash.sample.largest);
+  TEST_ASSERT_EQUAL_INT(-65, g_lastCrash.sample.rssi);
+  crashSampleLoop(9984);
+  g_espRtcMem[HEALTH_OFFSET * 4] ^= 1;
+  crashCaptureBoot();
+  TEST_ASSERT_FALSE(g_lastCrash.haveSample);
+}
+
 static void test_one_write_per_transition_including_init(void) {
   checkpoint(CP_INIT);
   checkpoint(CP_INIT);
@@ -264,6 +285,35 @@ static void test_torn_event_does_not_bridge_gap(void) {
   TEST_ASSERT_EQUAL_UINT8(1, g_lastCrash.traceCount);
   TEST_ASSERT_EQUAL_UINT16(2, g_lastCrash.trace[0].sequence);
   TEST_ASSERT_EQUAL_UINT8(CP_TEMP_REQ_A, g_lastCrash.lastModule);
+}
+
+static void test_failed_first_write_and_mixed_generations(void) {
+  espTestSetResetReason(REASON_WDT_RST);
+  g_rtcWriteLimit = 0;
+  checkpoint(CP_INIT);
+  checkpoint(CP_INIT);
+  TEST_ASSERT_EQUAL_UINT(2, g_rtcWrites);
+  crashCaptureBoot();
+  TEST_ASSERT_TRUE(g_lastCrash.traceGap);
+  TEST_ASSERT_EQUAL_UINT8(CP_INIT, g_lastCrash.lastModule);
+
+  TraceEvent stale = {123, 0, CP_WEB, 0};
+  stale.check = eventCheck(stale, s_generation - 1);
+  ESP.rtcUserMemoryWrite(EVENT_OFFSET, reinterpret_cast<uint32_t*>(&stale), sizeof(stale));
+  crashCaptureBoot();
+  TEST_ASSERT_TRUE(g_lastCrash.traceGap);
+  TEST_ASSERT_EQUAL_UINT8(0xff, g_lastCrash.lastModule);
+}
+
+static void test_ambiguous_sequence_is_not_attributed_to_a_bus(void) {
+  espTestSetResetReason(REASON_WDT_RST);
+  checkpoint(CP_TEMP_REQ_A);
+  s_nextSequence = TRACE_COUNT + 1;
+  checkpoint(CP_TEMP_REQ_B);
+  crashCaptureBoot();
+  TEST_ASSERT_TRUE(g_lastCrash.traceGap);
+  TEST_ASSERT_EQUAL_UINT8(0, g_lastCrash.traceCount);
+  TEST_ASSERT_EQUAL_UINT8(0xff, g_lastCrash.lastModule);
 }
 
 static void test_invalid_header_and_legacy_migration(void) {
@@ -818,9 +868,12 @@ int main(int, char**) {
   RUN_TEST(test_every_module_name_matches_its_enum_ordinal);
   RUN_TEST(test_unknown_module_id_degrades_to_a_placeholder);
 
+  RUN_TEST(test_health_sample_interval_wrap_and_corruption);
   RUN_TEST(test_one_write_per_transition_including_init);
   RUN_TEST(test_ring_wrap_preserves_neighbours_and_time_deltas);
   RUN_TEST(test_torn_event_does_not_bridge_gap);
+  RUN_TEST(test_failed_first_write_and_mixed_generations);
+  RUN_TEST(test_ambiguous_sequence_is_not_attributed_to_a_bus);
   RUN_TEST(test_invalid_header_and_legacy_migration);
   RUN_TEST(test_checkpoint_write_does_not_disturb_the_crash_record);
 

@@ -247,6 +247,7 @@ void setup() {
 void loop() {
   uptimeTick();   // first, every pass - keeps uptimeSeconds() counting past the millis() wrap
   unsigned long now = millis();
+  crashSampleLoop(now);
   doubleResetLoop();   // forgets a reset button press after 10 s
   pressureLoop();      // advances local ADC readings without waiting
 

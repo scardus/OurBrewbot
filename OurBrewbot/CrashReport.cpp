@@ -38,7 +38,7 @@
 #define CRASH_REPORT_ATTEMPTS    4                        // ...for up to 4 failed tries per boot
 #define CRASH_REPORT_BUSY_MS     (60UL * 60UL * 1000UL)   // after the website's daily limit (HTTP 429)
 #define CRASH_REPORT_TIMEOUT_MS  5000                     // same as the update check
-#define CRASH_REPORT_MAX_BYTES   800                      // longest possible report 785 + NUL, rounded to 16 (see test)
+#define CRASH_REPORT_MAX_BYTES   800                      // both report formats must fit including NUL (see tests)
 #define CRASH_QUEUE_MAX          5                        // reports kept waiting; saving another deletes the oldest
 
 static bool     s_started       = false;  // this boot's crash (if any) has been saved to the queue
@@ -114,7 +114,38 @@ bool buildCrashReportJson(const CrashInfo& crash, char* out, size_t outSize) {
     }
   }
 
-  if (measureJson(doc) + 1 > outSize) return false;
+  if (doc.overflowed() || measureJson(doc) + 1 > outSize) return false;
+#if !defined(BASIC_CHECKPOINTS) && !defined(LEGACY_CRASH_REPORTS)
+  if (!crash.haveRegisters && (crash.traceCount || crash.traceGap || crash.haveSample)) {
+    // Preserve a complete basic report even when optional JSON allocation fails.
+    serializeJson(doc, out, outSize);
+    JsonObject wd = doc["wd"].to<JsonObject>();
+    wd["v"] = 1;
+    wd["gap"] = crash.traceGap;
+    JsonArray events = wd["events"].to<JsonArray>();
+    // Oldest first. Only subsequent entries have a known elapsed time.
+    for (int i = crash.traceCount - 1; i >= 0; --i) {
+      JsonArray pair = events.add<JsonArray>();
+      pair.add(crash.trace[i].module);
+      if (i + 1 == crash.traceCount) pair.add(nullptr);
+      else pair.add(uint32_t(crash.trace[i].ms - crash.trace[i+1].ms));
+    }
+    if (crash.haveSample) {
+      const auto& h = crash.sample;
+      JsonObject sample = wd["sample"].to<JsonObject>();
+      sample["uptime"] = h.uptimeSec;
+      sample["heap"] = h.heap;
+      sample["largest"] = h.largest;
+      sample["stack"] = h.stackFree;
+      sample["loop"] = h.maxLoopMs;
+      if (h.rssi >= -128 && h.rssi < 0) sample["rssi"] = h.rssi;
+      // Age at the last marker, never at reset. A newer sample has unknown age.
+      const uint32_t age = crash.trace[0].ms - h.ms;
+      if (crash.traceCount && age <= 0x7fffffffu) sample["age"] = age;
+    }
+    if (doc.overflowed() || measureJson(doc) + 1 > outSize) return true;
+  }
+#endif
   serializeJson(doc, out, outSize);
   return true;
 }
