@@ -60,18 +60,20 @@ void test_setMillis(uint32_t ms) { s_millis = ms; }
 uint32_t uptimeSeconds() { return s_millis / 1000; }
 
 // ---- log capture: the DEFERRED lines ARE the observable behaviour ----
-#define MAX_LOG_LINES 16
+#define MAX_LOG_LINES 32
 #define MAX_LOG_LEN   256
 static char s_logLines[MAX_LOG_LINES][MAX_LOG_LEN];
 static int  s_logCount = 0;
 
-void logMsgImpl(uint8_t, PGM_P fmt, ...) {
+static uint8_t s_logLevels[MAX_LOG_LINES];
+
+void logMsgImpl(uint8_t level, PGM_P fmt, ...) {
   if (s_logCount >= MAX_LOG_LINES) return;
   va_list args;
   va_start(args, fmt);
   vsnprintf(s_logLines[s_logCount], MAX_LOG_LEN, fmt, args);
   va_end(args);
-  s_logCount++;
+  s_logLevels[s_logCount++] = level;
 }
 
 static bool logContains(const char* needle) {
@@ -409,16 +411,27 @@ static void test_soft_watchdog_reset_is_reported(void) {
   TEST_ASSERT_TRUE(logContains("MQTT"));
 }
 
-// Soft restart is deliberately treated as unexpected: the SDK routes
-// panic()/assert() failures through it, so they arrive looking exactly like a
-// clean ESP.restart(). Excluding it would hide real faults.
-static void test_soft_restart_is_reported_because_panic_uses_that_path(void) {
+static void test_plain_restart_logs_only_one_info_line(void) {
   espTestSetResetReason(REASON_SOFT_RESTART);
+  checkpoint(CP_LOOP_START);
   checkpoint(CP_WEB);
   crashCaptureBoot();
+  g_lastCrash.haveSample = true;
+  g_lastCrash.traceGap = true;
   crashLogPendingDeferred();
-  TEST_ASSERT_TRUE(logContains("Software/System restart"));
-  TEST_ASSERT_TRUE(logContains("WEB"));
+  TEST_ASSERT_FALSE(g_lastCrash.valid);
+  TEST_ASSERT_EQUAL_INT(1, s_logCount);
+  TEST_ASSERT_EQUAL_UINT8(SYSLOG_INFO, s_logLevels[0]);
+  TEST_ASSERT_TRUE(logContains("Software/System restart: last subsystem = WEB"));
+}
+
+static void test_plain_restart_without_marker_is_also_informational(void) {
+  espTestSetResetReason(REASON_SOFT_RESTART);
+  crashCaptureBoot();
+  crashLogPendingDeferred();
+  TEST_ASSERT_EQUAL_INT(1, s_logCount);
+  TEST_ASSERT_EQUAL_UINT8(SYSLOG_INFO, s_logLevels[0]);
+  TEST_ASSERT_TRUE(logContains("no checkpoint recorded"));
 }
 
 static void test_exception_reset_is_reported(void) {
@@ -458,6 +471,7 @@ static void test_crash_record_reports_a_panic_reason_after_a_soft_restart(void) 
   ESP.rtcUserMemoryWrite(CRASH_OFFSET, reinterpret_cast<uint32_t*>(&rec), sizeof(rec));
   crashCaptureBoot();
   crashLogPendingDeferred();
+  TEST_ASSERT_EQUAL_UINT8(SYSLOG_ERR, s_logLevels[0]);
   TEST_ASSERT_TRUE(logContains("Crash detail: reason=254 "));
   TEST_ASSERT_TRUE(logContains("last=MQTT_PEND"));
 }
@@ -898,7 +912,8 @@ int main(int, char**) {
   RUN_TEST(test_deep_sleep_wake_logs_nothing);
   RUN_TEST(test_hardware_watchdog_reset_is_reported);
   RUN_TEST(test_soft_watchdog_reset_is_reported);
-  RUN_TEST(test_soft_restart_is_reported_because_panic_uses_that_path);
+  RUN_TEST(test_plain_restart_logs_only_one_info_line);
+  RUN_TEST(test_plain_restart_without_marker_is_also_informational);
   RUN_TEST(test_exception_reset_is_reported);
 
   RUN_TEST(test_crash_record_reports_the_full_register_frame);

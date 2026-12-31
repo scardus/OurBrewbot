@@ -363,6 +363,21 @@ void crashCaptureBoot() {
   }
 }
 
+static void logTrace(const CrashInfo& crashRec) {
+  if (crashRec.haveSample) {
+    const auto& h = crashRec.sample;
+    logMsgL(SYSLOG_ERR,
+            "DEFERRED [SYS] Sample at %u ms: uptime %u s, heap %u, largest %u, stack min %u, max loop %u ms, cached RSSI %d",
+            h.ms, h.uptimeSec, h.heap, h.largest, h.stackFree, h.maxLoopMs, (int)h.rssi);
+  }
+  if (crashRec.traceGap) logMsgL(SYSLOG_ERR, "DEFERRED [SYS] Incomplete RTC trace");
+  for (int i = crashRec.traceCount - 1; i >= 0; --i) {
+    const auto& e = crashRec.trace[i];
+    logMsgL(SYSLOG_ERR, "DEFERRED [SYS] Trace #%u at %u ms: %s",
+            (unsigned)e.sequence, e.ms, checkpointName(e.module));
+  }
+}
+
 // cppcheck-suppress unusedFunction
 void crashLogPendingDeferred() {
   const CrashInfo& crashRec = g_lastCrash;
@@ -406,24 +421,16 @@ void crashLogPendingDeferred() {
     }
     return;
   }
-  if (crashRec.haveSample) {
-    const auto& h = crashRec.sample;
-    logMsgL(SYSLOG_ERR,
-            "DEFERRED [SYS] Sample at %u ms: uptime %u s, heap %u, largest %u, stack min %u, max loop %u ms, cached RSSI %d",
-            h.ms, h.uptimeSec, h.heap, h.largest, h.stackFree, h.maxLoopMs, (int)h.rssi);
-  }
-  if (crashRec.traceGap) logMsgL(SYSLOG_ERR, "DEFERRED [SYS] Incomplete RTC trace");
-  for (int i = crashRec.traceCount - 1; i >= 0; --i) {
-    const auto& e = crashRec.trace[i];
-    logMsgL(SYSLOG_ERR, "DEFERRED [SYS] Trace #%u at %u ms: %s",
-            (unsigned)e.sequence, e.ms, checkpointName(e.module));
-  }
+  // A plain software restart (OTA or /reboot) gets one informational line.
+  // Panics with the same reset code have a crash record and take the path above.
+  if (crashRec.valid) logTrace(crashRec);
+  const uint8_t severity = crashRec.valid ? SYSLOG_ERR : SYSLOG_INFO;
   if (crashRec.lastModule != 0xFF) {
-    logMsgL(SYSLOG_ERR,
+    logMsgL(severity,
             "DEFERRED [SYS] %s: last subsystem = %s (%u)",
             ESP.getResetReason().c_str(), moduleName((unsigned)crashRec.lastModule), (unsigned)crashRec.lastModule);
   } else {
-    logMsgL(SYSLOG_ERR,
+    logMsgL(severity,
             "DEFERRED [SYS] %s: no checkpoint recorded",
             ESP.getResetReason().c_str());
   }
