@@ -178,8 +178,19 @@ void tearDown(void) {}
 // wrong direction entirely.
 // ============================================================
 
+static void test_boot_captures_before_new_checkpoints(void) {
+  espTestSetResetReason(REASON_WDT_RST);
+  checkpoint(CP_TEMP_REQ_B);
+  crashCaptureBoot();
+  checkpoint(CP_INIT_WIFI);
+  crashLogPendingDeferred();
+  TEST_ASSERT_TRUE(logContains("TEMP_REQ_B"));
+  crashCaptureBoot();
+  TEST_ASSERT_EQUAL_UINT8(CP_INIT_WIFI, g_lastCrash.lastModule);
+}
+
 static void test_module_table_has_an_entry_for_every_checkpoint_id(void) {
-  TEST_ASSERT_EQUAL_UINT32(CP_NOTIFY + 1, MODULE_COUNT);
+  TEST_ASSERT_EQUAL_UINT32(CP_TEMP_REQ_DONE + 1, MODULE_COUNT);
 }
 
 static void test_every_module_name_matches_its_enum_ordinal(void) {
@@ -270,6 +281,7 @@ static void test_checkpoint_write_does_not_disturb_the_crash_record(void) {
 static void test_power_on_reset_logs_nothing(void) {
   espTestSetResetReason(REASON_DEFAULT_RST);
   checkpoint(CP_FERM);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_EQUAL_INT(0, s_logCount);
 }
@@ -277,6 +289,7 @@ static void test_power_on_reset_logs_nothing(void) {
 static void test_external_reset_logs_nothing(void) {
   espTestSetResetReason(REASON_EXT_SYS_RST);
   checkpoint(CP_FERM);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_EQUAL_INT(0, s_logCount);
 }
@@ -284,6 +297,7 @@ static void test_external_reset_logs_nothing(void) {
 static void test_deep_sleep_wake_logs_nothing(void) {
   espTestSetResetReason(REASON_DEEP_SLEEP_AWAKE);
   checkpoint(CP_FERM);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_EQUAL_INT(0, s_logCount);
 }
@@ -291,6 +305,7 @@ static void test_deep_sleep_wake_logs_nothing(void) {
 static void test_hardware_watchdog_reset_is_reported(void) {
   espTestSetResetReason(REASON_WDT_RST);
   checkpoint(CP_FERM);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_GREATER_THAN_INT(0, s_logCount);
   TEST_ASSERT_TRUE(logContains("Hardware Watchdog"));
@@ -300,6 +315,7 @@ static void test_hardware_watchdog_reset_is_reported(void) {
 static void test_soft_watchdog_reset_is_reported(void) {
   espTestSetResetReason(REASON_SOFT_WDT_RST);
   checkpoint(CP_MQTT);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_TRUE(logContains("Software Watchdog"));
   TEST_ASSERT_TRUE(logContains("MQTT"));
@@ -311,6 +327,7 @@ static void test_soft_watchdog_reset_is_reported(void) {
 static void test_soft_restart_is_reported_because_panic_uses_that_path(void) {
   espTestSetResetReason(REASON_SOFT_RESTART);
   checkpoint(CP_WEB);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_TRUE(logContains("Software/System restart"));
   TEST_ASSERT_TRUE(logContains("WEB"));
@@ -319,6 +336,7 @@ static void test_soft_restart_is_reported_because_panic_uses_that_path(void) {
 static void test_exception_reset_is_reported(void) {
   espTestSetResetReason(REASON_EXCEPTION_RST);
   checkpoint(CP_TILT);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_GREATER_THAN_INT(0, s_logCount);
 }
@@ -330,6 +348,7 @@ static void test_exception_reset_is_reported(void) {
 static void test_crash_record_reports_the_full_register_frame(void) {
   espTestSetResetReason(REASON_EXCEPTION_RST);
   stageCrashRecord(CP_CLOUD);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_TRUE(logContains("Crash detail"));
   TEST_ASSERT_TRUE(logContains("0x40205678"));   // EPC2
@@ -349,6 +368,7 @@ static void test_crash_record_reports_a_panic_reason_after_a_soft_restart(void) 
   CrashRecord rec = readCrashRecord();
   rec.reason = 254;   // REASON_USER_SWEXCEPTION_RST in core_esp8266_postmortem.cpp
   ESP.rtcUserMemoryWrite(CRASH_OFFSET, reinterpret_cast<uint32_t*>(&rec), sizeof(rec));
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_TRUE(logContains("Crash detail: reason=254 "));
   TEST_ASSERT_TRUE(logContains("last=MQTT_PEND"));
@@ -359,6 +379,7 @@ static void test_crash_record_reports_a_panic_reason_after_a_soft_restart(void) 
 static void test_crash_record_dumps_the_whole_stack_slice(void) {
   espTestSetResetReason(REASON_EXCEPTION_RST);
   stageCrashRecord(CP_FERM);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_TRUE(logContains("STACK 00"));
   TEST_ASSERT_TRUE(logContains("STACK 08"));
@@ -369,6 +390,7 @@ static void test_crash_record_dumps_the_whole_stack_slice(void) {
 static void test_crash_record_reports_the_loop_stack_low(void) {
   espTestSetResetReason(REASON_EXCEPTION_RST);
   stageCrashRecord(CP_FERM);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_TRUE(logContains("Loop stack low: 924 bytes left, after WEB /iSpindel"));
 }
@@ -381,6 +403,7 @@ static void test_stack_low_during_setup_is_named_setup(void) {
   rec.stackModule   = 0xFF;
   rec.stackWhere[0] = '\0';
   ESP.rtcUserMemoryWrite(CRASH_OFFSET, reinterpret_cast<uint32_t*>(&rec), sizeof(rec));
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_TRUE(logContains("Loop stack low: 924 bytes left, after setup"));
   TEST_ASSERT_EQUAL_STRING("setup", g_lastCrash.stackAt);
@@ -396,6 +419,7 @@ static void test_stack_low_from_a_corrupt_record_is_made_safe(void) {
   memset(rec.stackWhere, 0xFF, sizeof(rec.stackWhere));   // no NUL anywhere
   memcpy(rec.stackWhere, "<b>", 3);                        // printable, but not allowed
   ESP.rtcUserMemoryWrite(CRASH_OFFSET, reinterpret_cast<uint32_t*>(&rec), sizeof(rec));
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_EQUAL_STRING("WEB ?b?????????????????????", g_lastCrash.stackAt);   // 23 chars, "b" kept
 }
@@ -406,10 +430,12 @@ static void test_stack_low_from_a_corrupt_record_is_made_safe(void) {
 static void test_reported_crash_is_cleared_so_it_is_not_logged_twice(void) {
   espTestSetResetReason(REASON_EXCEPTION_RST);
   stageCrashRecord(CP_FERM);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_TRUE(logContains("Crash detail"));
 
   s_logCount = 0;
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_FALSE(logContains("Crash detail"));
 }
@@ -421,6 +447,7 @@ static void test_reported_crash_is_cleared_so_it_is_not_logged_twice(void) {
 static void test_crash_record_is_kept_for_the_crash_report(void) {
   espTestSetResetReason(REASON_EXCEPTION_RST);
   stageCrashRecord(CP_CLOUD);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_TRUE(g_lastCrash.valid);
   TEST_ASSERT_TRUE(g_lastCrash.haveRegisters);
@@ -442,6 +469,7 @@ static void test_crash_record_is_kept_for_the_crash_report(void) {
 static void test_panic_after_a_soft_restart_is_kept_for_the_crash_report(void) {
   espTestSetResetReason(REASON_SOFT_RESTART);
   stageCrashRecord(CP_MQTT_PEND);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_TRUE(g_lastCrash.valid);
   TEST_ASSERT_TRUE(g_lastCrash.haveRegisters);
@@ -452,6 +480,7 @@ static void test_panic_after_a_soft_restart_is_kept_for_the_crash_report(void) {
 static void test_hardware_watchdog_is_kept_without_registers(void) {
   espTestSetResetReason(REASON_WDT_RST);
   checkpoint(CP_MDNS);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_TRUE(g_lastCrash.valid);
   TEST_ASSERT_FALSE(g_lastCrash.haveRegisters);
@@ -461,6 +490,7 @@ static void test_hardware_watchdog_is_kept_without_registers(void) {
 
 static void test_watchdog_without_a_checkpoint_has_an_unknown_subsystem(void) {
   espTestSetResetReason(REASON_SOFT_WDT_RST);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_TRUE(g_lastCrash.valid);
   TEST_ASSERT_EQUAL_UINT8(0xFF, g_lastCrash.lastModule);
@@ -470,6 +500,7 @@ static void test_watchdog_without_a_checkpoint_has_an_unknown_subsystem(void) {
 static void test_intentional_restart_is_not_reported(void) {
   espTestSetResetReason(REASON_SOFT_RESTART);
   checkpoint(CP_WEB);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_FALSE(g_lastCrash.valid);
 }
@@ -477,6 +508,7 @@ static void test_intentional_restart_is_not_reported(void) {
 static void test_power_on_is_not_reported(void) {
   espTestSetResetReason(REASON_DEFAULT_RST);
   stageCrashRecord(CP_CLOUD);   // even with a leftover record
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_FALSE(g_lastCrash.valid);
 }
@@ -485,6 +517,7 @@ static void test_stale_magic_falls_through_to_the_checkpoint_path(void) {
   espTestSetResetReason(REASON_WDT_RST);
   stageCrashRecord(CP_CLOUD, 0xDEADBEEF);   // wrong magic = no usable record
   checkpoint(CP_PROBE_SCAN);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_FALSE(logContains("Crash detail"));
   TEST_ASSERT_TRUE(logContains("last subsystem = PROBE_SCAN"));
@@ -495,12 +528,14 @@ static void test_stale_magic_falls_through_to_the_checkpoint_path(void) {
 static void test_checkpoint_only_path_names_the_subsystem_and_its_id(void) {
   espTestSetResetReason(REASON_WDT_RST);
   checkpoint(CP_MDNS);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_TRUE(logContains("last subsystem = MDNS (3)"));
 }
 
 static void test_no_records_at_all_still_reports_the_reset_reason(void) {
   espTestSetResetReason(REASON_WDT_RST);
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_TRUE(logContains("Hardware Watchdog"));
   TEST_ASSERT_TRUE(logContains("no checkpoint recorded"));
@@ -715,6 +750,7 @@ static void test_first_fault_is_logged_and_kept_for_the_crash_report(void) {
 
   espTestSetResetReason(REASON_EXCEPTION_RST);
   s_logCount = 0;
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_TRUE(logContains("First fault: cause 0 at 0x40216a42, a0 0x4020b182, SP 0x3fffff50"));
   TEST_ASSERT_TRUE(g_lastCrash.haveFirstFault);
@@ -742,6 +778,7 @@ static void test_callback_output_is_readable_by_the_reporting_path(void) {
 
   espTestSetResetReason(REASON_EXCEPTION_RST);
   s_logCount = 0;
+  crashCaptureBoot();
   crashLogPendingDeferred();
   TEST_ASSERT_TRUE(logContains("last=MQTT_PUB"));
   TEST_ASSERT_TRUE(logContains("0x40202222"));   // EPC2 from the callback
@@ -753,6 +790,7 @@ static void test_callback_output_is_readable_by_the_reporting_path(void) {
 int main(int, char**) {
   UNITY_BEGIN();
 
+  RUN_TEST(test_boot_captures_before_new_checkpoints);
   RUN_TEST(test_module_table_has_an_entry_for_every_checkpoint_id);
   RUN_TEST(test_every_module_name_matches_its_enum_ordinal);
   RUN_TEST(test_unknown_module_id_degrades_to_a_placeholder);

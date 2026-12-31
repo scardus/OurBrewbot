@@ -119,6 +119,8 @@ void onTenMinuteTimer();
 void setup() {
   // First, so even a crash during start-up has its first exception recorded
   firstFaultInstall();
+  crashCaptureBoot();
+  checkpoint(CP_INIT);
 
   Serial.begin(115200);
   delay(100);
@@ -156,10 +158,13 @@ void setup() {
   g_rcSwitch.enableTransmit(PIN_RF_TRANSMIT);
 
   // Mount filesystem (Config.cpp)
+  checkpoint(CP_INIT_FS);
   mountFileSystem();
 
   // Load all config from flash
+  checkpoint(CP_INIT_CONFIG);
   loadAllConfig();
+  crashReportBootSave();   // preserve evidence before sensor and WiFi setup
 
   // Record startup (must be after loadAllConfig so lastUptime is available)
   recordReboot(g_rebootReason);
@@ -168,6 +173,7 @@ void setup() {
   g_globalConfig.lastUptime = 0;
 
   // Start temperature sensors and register probes
+  checkpoint(CP_INIT_PROBES);
   g_sensors1.begin();
   g_sensors1.setResolution(g_globalConfig.resolution);
 
@@ -183,16 +189,20 @@ void setup() {
   cleanupDuplicateProbes();
 
   // Read every probe once now, so the first control pass uses live readings
+  checkpoint(CP_INIT_READ);
   readTemperaturesNow();
   saveProbeConfig();
 
   // BLE module setup (KeyeStudio BT 4.0 v2 / HM-10)
+  checkpoint(CP_INIT_BLE);
   initBLE();
 
   // WiFi setup via WiFiManager
+  checkpoint(CP_INIT_WIFI);
   setupWiFi();
 
   // Start web server
+  checkpoint(CP_INIT_WEB);
   setupWebServer(g_webServer);
   g_webServer.begin();
   logMsg("[WEB] Server started on port 80");
@@ -217,19 +227,15 @@ void setup() {
     logOriginalConversionProblems();
     logMsgL(SYSLOG_NOTICE, "DEFERRED [WIFI] Connected. IP: %s", WiFi.localIP().toString().c_str());
   } else {
-    // No syslog, but still read (and clear) any crash record so the crash
-    // report (CrashReport.cpp) can send it
     crashLogPendingDeferred();
   }
-  // Save the crash record to flash now. It has just been cleared from RTC
-  // memory, and the crash report job may not get its turn for a while.
-  crashReportBootSave();
 
   // Push notification for a restart after a crash or a power cut. Queued
   // here and sent from loop() once WiFi is connected.
   notifyRestart(g_lastCrash.valid, (uint8_t)ESP.getResetInfoPtr()->reason);
 
   // MQTT client setup
+  checkpoint(CP_INIT_MQTT);
   initMqtt();
 
   logMsg("[INIT] Setup complete");
@@ -246,7 +252,7 @@ void loop() {
 
   // Handle web server requests, BLE sniff mode timeout, mDNS, and MQTT client loop.
   // checkpoint() drops a one-byte breadcrumb to RTC so a hardware-watchdog reset
-  // (which bypasses custom_crash_callback) still tells us which subsystem hung.
+  // (which bypasses custom_crash_callback) records the last observed transition.
   checkpoint(CP_WEB);          g_webServer.handleClient();
                                wifiLoop();   // only does anything while WiFi is down
   tcpClearTimeWait();   // must run every pass - see TcpCleanup.cpp

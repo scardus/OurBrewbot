@@ -66,12 +66,15 @@ enum : uint8_t {
   CP_UPDATE     = 15,
   CP_CRASH_RPT  = 16,
   CP_NOTIFY     = 17,
+  CP_INIT_FS, CP_INIT_CONFIG, CP_INIT_PROBES, CP_INIT_READ,
+  CP_INIT_BLE, CP_INIT_WIFI, CP_INIT_WEB, CP_INIT_MQTT,
+  CP_TEMP_REQ_A, CP_TEMP_REQ_B, CP_TEMP_REQ_DONE,
 };
 
 #define CRASH_STACK_WORDS 24   // stack words captured by the crash handler
 
 // A crash found at boot, kept for the crash report upload (CrashReport.cpp).
-// Filled in by crashLogPendingDeferred(). `valid` stays false after a normal
+// Filled in by crashCaptureBoot(). `valid` stays false after a normal
 // boot or an intentional restart (OTA, /reboot), so only real faults are sent.
 struct CrashInfo {
   bool     valid;
@@ -110,11 +113,7 @@ const char* checkpointName(uint32_t module);
 // The CP_* id last passed to checkpoint() - the subsystem running now.
 uint8_t checkpointCurrent();
 
-// Mirror any pending crash/checkpoint detail via the DEFERRED syslog path,
-// and copy it into g_lastCrash for the crash report. Call once from setup()
-// after WiFi + syslog are up - and also when syslog is off, so a crash is
-// still read and reported. Quiet on clean reboots (power-on, external reset);
-// logs detail only when the reset reason indicates a fault (exception, hw
-// watchdog, soft watchdog) or a software restart. Clears the crash magic on
-// success so the next boot does not re-log it.
+// Consume previous evidence before the first checkpoint of this boot.
+void crashCaptureBoot();
+// Log the captured copy once syslog is available.
 void crashLogPendingDeferred();

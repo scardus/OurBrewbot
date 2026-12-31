@@ -54,7 +54,11 @@ void test_setMillis(uint32_t ms) { s_millis = ms; }
 
 // temperaturesLoop() drops a checkpoint for each phase (Crash.cpp isn't
 // compiled here)
-void checkpoint(uint8_t) {}
+static uint8_t events[3];
+static unsigned eventCount;
+void checkpoint(uint8_t id) {
+  if (eventCount < 3) events[eventCount++] = id;
+}
 
 // ---- the uptime clock (Uptime.cpp), driven by the same settable millis() ----
 uint32_t uptimeSeconds() { return s_millis / 1000; }
@@ -113,6 +117,7 @@ static void configureProbe(int slot, const char* addr, const char* name, uint8_t
 }
 
 void setUp(void) {
+  eventCount = 0;
   resetProbesToDefaults();
   for (int i = 0; i < MAX_TILTS; i++)     g_tilts[i]     = TiltConfig{};
   for (int i = 0; i < MAX_ISPINDELS; i++) g_iSpindels[i] = iSpindelConfig{};
@@ -375,6 +380,10 @@ void test_scanBuses_ignores_probes_beyond_the_slot_limit(void) {
 
 void test_requestTempConversion_requests_on_both_buses(void) {
   requestTempConversion();
+  TEST_ASSERT_EQUAL_UINT(3, eventCount);
+  TEST_ASSERT_EQUAL_UINT8(CP_TEMP_REQ_A, events[0]);
+  TEST_ASSERT_EQUAL_UINT8(CP_TEMP_REQ_B, events[1]);
+  TEST_ASSERT_EQUAL_UINT8(CP_TEMP_REQ_DONE, events[2]);
   TEST_ASSERT_EQUAL_INT(1, g_sensors1.testRequestCount());
   TEST_ASSERT_EQUAL_INT(1, g_sensors2.testRequestCount());
 }
