@@ -107,6 +107,7 @@ const char* const MODULE_NAMES[] = {
   "INIT_FS", "INIT_CONFIG", "INIT_PROBES", "INIT_READ",
   "INIT_BLE", "INIT_WIFI", "INIT_WEB", "INIT_MQTT",
   "TEMP_REQ_A", "TEMP_REQ_B", "TEMP_REQ_DONE",
+  "LOOP_START", "POST_TEMP", "LOOP_END",
 };
 constexpr size_t MODULE_COUNT = sizeof(MODULE_NAMES) / sizeof(MODULE_NAMES[0]);
 
@@ -127,7 +128,7 @@ static_assert(sizeof(TraceEvent) == 8 && alignof(TraceEvent) == 4, "RTC event la
 static_assert(EVENT_OFFSET + 2 * TRACE_COUNT == HEALTH_OFFSET, "trace overlap");
 static_assert(sizeof(HealthSample) == 32, "RTC sample layout");
 static_assert(HEALTH_OFFSET + 8 <= 100, "double reset overlap");
-static_assert(MODULE_COUNT == CP_TEMP_REQ_DONE + 1, "missing checkpoint name");
+static_assert(MODULE_COUNT == CP_LOOP_END + 1, "missing checkpoint name");
 
 uint32_t s_generation;
 uint16_t s_nextSequence;

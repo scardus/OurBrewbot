@@ -185,8 +185,23 @@ static void test_boot_captures_before_new_checkpoints(void) {
   TEST_ASSERT_EQUAL_UINT8(CP_INIT_WIFI, g_lastCrash.lastModule);
 }
 
+static void test_watchdog_at_each_loop_boundary(void) {
+  espTestSetResetReason(REASON_WDT_RST);
+  const uint8_t markers[] = {CP_POST_TEMP, CP_LOOP_END, CP_LOOP_START};
+  const char* expected[] = {"POST_TEMP", "LOOP_END", "LOOP_START"};
+  for (unsigned i = 0; i < 3; ++i) {
+    checkpoint(CP_TEMP_REQ_DONE);
+    for (unsigned j = 0; j <= i; ++j) checkpoint(markers[j]);
+    crashCaptureBoot();
+    TEST_ASSERT_EQUAL_STRING(expected[i], checkpointName(g_lastCrash.lastModule));
+    TEST_ASSERT_EQUAL_UINT8(i + 2, g_lastCrash.traceCount);
+    TEST_ASSERT_EQUAL_UINT8(CP_TEMP_REQ_DONE, g_lastCrash.trace[i + 1].module);
+    TEST_ASSERT_FALSE(g_lastCrash.traceGap);
+  }
+}
+
 static void test_module_table_has_an_entry_for_every_checkpoint_id(void) {
-  TEST_ASSERT_EQUAL_UINT32(CP_TEMP_REQ_DONE + 1, MODULE_COUNT);
+  TEST_ASSERT_EQUAL_UINT32(CP_LOOP_END + 1, MODULE_COUNT);
 }
 
 static void test_every_module_name_matches_its_enum_ordinal(void) {
@@ -864,6 +879,7 @@ int main(int, char**) {
   UNITY_BEGIN();
 
   RUN_TEST(test_boot_captures_before_new_checkpoints);
+  RUN_TEST(test_watchdog_at_each_loop_boundary);
   RUN_TEST(test_module_table_has_an_entry_for_every_checkpoint_id);
   RUN_TEST(test_every_module_name_matches_its_enum_ordinal);
   RUN_TEST(test_unknown_module_id_degrades_to_a_placeholder);

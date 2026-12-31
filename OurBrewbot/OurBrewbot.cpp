@@ -245,7 +245,8 @@ void setup() {
 // MAIN LOOP
 // ============================================================
 void loop() {
-  uptimeTick();   // first, every pass - keeps uptimeSeconds() counting past the millis() wrap
+  checkpoint(CP_LOOP_START);
+  uptimeTick();   // every pass - keeps uptimeSeconds() counting past the millis() wrap
   unsigned long now = millis();
   crashSampleLoop(now);
   doubleResetLoop();   // forgets a reset button press after 10 s
@@ -288,6 +289,7 @@ void loop() {
   // start the next conversion, each when it is due (see Temperatures.cpp).
   // A conversion runs in the background, so this never waits for one.
   temperaturesLoop();
+  checkpoint(CP_POST_TEMP);   // timer checks can run even if no probe work was due
 
   // Tilt BLE scanning — the tick only STARTS a scan; serviceTilt() at the
   // top of loop() drains it across passes (was a 4 s busy-wait here).
@@ -359,6 +361,9 @@ void loop() {
     // WiFi signal for the crash record (see crashNoteRssi in Crash.h)
     crashNoteRssi(WiFi.isConnected() ? WiFi.RSSI() : 0);
   }
+
+  // Remains current through the return to the core and until the next entry.
+  checkpoint(CP_LOOP_END);
 }
 
 // ============================================================
