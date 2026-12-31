@@ -446,6 +446,45 @@ static void test_exception_reset_is_reported(void) {
 // REPORTING: CRASH RECORD, CHECKPOINT-ONLY, AND NEITHER
 // ============================================================
 
+static void test_register_crashes_log_history_and_keep_callback_checkpoint(void) {
+  const uint32_t resets[] = {REASON_EXCEPTION_RST, REASON_SOFT_RESTART, REASON_SOFT_WDT_RST};
+  for (uint32_t reset : resets) {
+    s_logCount = 0;
+    espTestSetResetReason(reset);
+    for (int i = 0; i < TRACE_COUNT; ++i) checkpoint(i % 2 ? CP_WEB : CP_BLE);
+    // Simulate a callback that observed the next transition before it was persisted.
+    stageCrashRecord(CP_MQTT);
+    CrashRecord rec = readCrashRecord();
+    rec.reason = reset == REASON_SOFT_RESTART ? 254 : reset;
+    ESP.rtcUserMemoryWrite(CRASH_OFFSET, reinterpret_cast<uint32_t*>(&rec), sizeof(rec));
+    crashCaptureBoot();
+    crashLogPendingDeferred();
+    TEST_ASSERT_TRUE(g_lastCrash.haveRegisters);
+    TEST_ASSERT_EQUAL_UINT8(CP_MQTT, g_lastCrash.lastModule);
+    TEST_ASSERT_EQUAL_UINT8(TRACE_COUNT, g_lastCrash.traceCount);
+    TEST_ASSERT_TRUE(logContains("last=MQTT"));
+    TEST_ASSERT_TRUE(logContains("Trace #0 at 0 ms: BLE"));
+    TEST_ASSERT_TRUE(logContains("Trace #15 at 0 ms: WEB"));
+    TEST_ASSERT_FALSE(logContains("last subsystem ="));
+  }
+}
+
+static void test_register_crash_ignores_history_from_before_rollback_or_init(void) {
+  espTestSetResetReason(REASON_EXCEPTION_RST);
+  checkpoint(CP_WEB);
+  CheckpointRecord old = {CP_MAGIC, CP_TEMP_REQ};
+  ESP.rtcUserMemoryWrite(CHECKPOINT_OFFSET, reinterpret_cast<uint32_t*>(&old), sizeof(old));
+  stageCrashRecord(CP_FERM);
+  crashCaptureBoot();
+  TEST_ASSERT_EQUAL_UINT8(CP_FERM, g_lastCrash.lastModule);
+  TEST_ASSERT_EQUAL_UINT8(0, g_lastCrash.traceCount);
+  checkpoint(CP_BLE);
+  stageCrashRecord(0xFF);
+  crashCaptureBoot();
+  TEST_ASSERT_TRUE(g_lastCrash.haveRegisters);
+  TEST_ASSERT_EQUAL_UINT8(0, g_lastCrash.traceCount);
+}
+
 static void test_crash_record_reports_the_full_register_frame(void) {
   espTestSetResetReason(REASON_EXCEPTION_RST);
   stageCrashRecord(CP_CLOUD);
@@ -916,6 +955,8 @@ int main(int, char**) {
   RUN_TEST(test_plain_restart_without_marker_is_also_informational);
   RUN_TEST(test_exception_reset_is_reported);
 
+  RUN_TEST(test_register_crashes_log_history_and_keep_callback_checkpoint);
+  RUN_TEST(test_register_crash_ignores_history_from_before_rollback_or_init);
   RUN_TEST(test_crash_record_reports_the_full_register_frame);
   RUN_TEST(test_crash_record_reports_a_panic_reason_after_a_soft_restart);
   RUN_TEST(test_crash_record_dumps_the_whole_stack_slice);

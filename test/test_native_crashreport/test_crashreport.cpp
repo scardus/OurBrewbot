@@ -152,6 +152,16 @@ static const uint32_t MIN = 60000UL;
 // The JSON report
 // ============================================================
 
+static void test_register_report_is_unchanged_by_local_history(void) {
+  stageException();
+  char before[CRASH_REPORT_MAX_BYTES], after[CRASH_REPORT_MAX_BYTES];
+  TEST_ASSERT_TRUE(buildCrashReportJson(g_lastCrash, before, sizeof(before)));
+  g_lastCrash.traceCount = TRACE_COUNT;
+  g_lastCrash.traceGap = true;
+  TEST_ASSERT_TRUE(buildCrashReportJson(g_lastCrash, after, sizeof(after)));
+  TEST_ASSERT_EQUAL_STRING(before, after);
+}
+
 static void test_report_carries_the_full_register_frame(void) {
   stageException();
   char out[768];
@@ -563,6 +573,7 @@ static void test_switching_off_deletes_the_saved_reports(void) {
 int main(int argc, char** argv) {
   UNITY_BEGIN();
 
+  RUN_TEST(test_register_report_is_unchanged_by_local_history);
   RUN_TEST(test_report_carries_the_full_register_frame);
   RUN_TEST(test_unknown_rssi_is_left_out);
   RUN_TEST(test_report_carries_the_first_fault);

@@ -320,14 +320,19 @@ void crashCaptureBoot() {
     && header.magic == TRACE_MAGIC && header.endMagic == ~TRACE_MAGIC
     && header.generation == ~header.inverse;
   // A legacy firmware boot after rollback may leave an older ring intact.
-  if (haveHeader && !haveCp && !haveCrash &&
+  // A callback before the first checkpoint can also precede startTrace().
+  // In that case the RTC header may still belong to the preceding boot.
+  if (haveHeader && !haveCp && (!haveCrash || crashRec.lastCheckpoint != 0xFF) &&
       (ri->reason == REASON_WDT_RST || ri->reason == REASON_SOFT_WDT_RST ||
        ri->reason == REASON_EXCEPTION_RST || ri->reason == REASON_SOFT_RESTART)) {
     recoverTrace(g_lastCrash, header.generation);
-    auto& sample = g_lastCrash.sample;
-    g_lastCrash.haveSample = ESP.rtcUserMemoryRead(HEALTH_OFFSET,
-        reinterpret_cast<uint32_t*>(&sample), sizeof(sample))
-      && sample.check == sampleCheck(sample, header.generation);
+    // Register dumps already carry the state captured by the callback.
+    if (!haveCrash) {
+      auto& sample = g_lastCrash.sample;
+      g_lastCrash.haveSample = ESP.rtcUserMemoryRead(HEALTH_OFFSET,
+          reinterpret_cast<uint32_t*>(&sample), sizeof(sample))
+        && sample.check == sampleCheck(sample, header.generation);
+    }
   }
 #ifdef BASIC_CHECKPOINTS
   s_traceReady = false;
@@ -340,6 +345,7 @@ void crashCaptureBoot() {
   if (haveCrash) {
     const bool haveFirstFault = crashRec.haveFirstFault == 1;
     g_lastCrash.haveRegisters = true;
+    // The callback can see a new checkpoint before its RTC write completes.
     g_lastCrash.lastModule    = (uint8_t)crashRec.lastCheckpoint;
     g_lastCrash.reason        = crashRec.reason;
     g_lastCrash.exccause      = crashRec.exccause;
@@ -419,6 +425,7 @@ void crashLogPendingDeferred() {
               "DEFERRED [SYS] First fault: cause %u at 0x%08x, a0 0x%08x, SP 0x%08x, EXCVADDR 0x%08x, PS 0x%08x",
               ff.cause, ff.epc, ff.a0, ff.sp, ff.excvaddr, ff.ps);
     }
+    logTrace(crashRec);
     return;
   }
   // A plain software restart (OTA or /reboot) gets one informational line.
