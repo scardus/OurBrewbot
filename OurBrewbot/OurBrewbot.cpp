@@ -59,6 +59,7 @@
 #include "Mqtt.h"
 #include "WebAPI.h"
 #include "StackProbe.h"
+#include "LoopTiming.h"
 #include "Crash.h"
 #include "FirstFault.h"
 #include "UpdateCheck.h"
@@ -249,6 +250,7 @@ void setup() {
 // MAIN LOOP
 // ============================================================
 void loop() {
+  LOOP_TIMING_PASS();   // diagnostic build only - see LoopTiming.cpp
   checkpoint(CP_LOOP_START);
   uptimeTick();   // every pass - keeps uptimeSeconds() counting past the millis() wrap
   unsigned long now = millis();
@@ -652,6 +654,7 @@ void onTenMinuteTimer() {
            stackFree, stackModule == 0xFF ? "setup" : checkpointName(stackModule), stackWhere);
   }
   STACK_PROBE_LOG_NEW();   // diagnostic build only - see StackProbe.cpp
+  LOOP_TIMING_LOG();       // diagnostic build only - see LoopTiming.cpp
   uint32_t cleared = tcpTakeClearedCount();
   if (cleared > 0) {
     logMsg("[TCP] Cleared %u closed connections from TIME_WAIT in the last 10 min", cleared);
