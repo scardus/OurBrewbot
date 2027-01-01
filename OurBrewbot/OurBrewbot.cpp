@@ -59,6 +59,7 @@
 #include "Mqtt.h"
 #include "WebAPI.h"
 #include "StackProbe.h"
+#include "LoopTiming.h"
 #include "Crash.h"
 #include "FirstFault.h"
 #include "UpdateCheck.h"
@@ -238,6 +239,10 @@ void setup() {
   checkpoint(CP_INIT_MQTT);
   initMqtt();
 
+  // First value for the crash record's health sample, until the ten-minute
+  // timer below refreshes it
+  crashNoteLargestBlock(ESP.getMaxFreeBlockSize());
+
   logMsg("[INIT] Setup complete");
 }
 
@@ -245,6 +250,7 @@ void setup() {
 // MAIN LOOP
 // ============================================================
 void loop() {
+  LOOP_TIMING_PASS();   // diagnostic build only - see LoopTiming.cpp
   checkpoint(CP_LOOP_START);
   uptimeTick();   // every pass - keeps uptimeSeconds() counting past the millis() wrap
   unsigned long now = millis();
@@ -636,8 +642,10 @@ void onTenMinuteTimer() {
   // Health report. "Stack free" is the lowest amount of the 4 KB loop stack
   // that has been left unused since boot (a high-water mark). If it ever
   // reaches 0 the loop stack has overflowed into the WiFi SDK's stack below it.
+  uint32_t largestBlock = ESP.getMaxFreeBlockSize();
+  crashNoteLargestBlock(largestBlock);
   logMsg("[HEALTH] Free heap: %u bytes, Largest contiguous: %u bytes, Fragmentation: %u%% | Stack free: %u bytes | Uptime: %u min | WiFi RSSI: %d dBm",
-    ESP.getFreeHeap(), ESP.getMaxFreeBlockSize(), ESP.getHeapFragmentation(), ESP.getFreeContStack(), g_globalConfig.lastUptime, WiFi.RSSI());
+    ESP.getFreeHeap(), largestBlock, ESP.getHeapFragmentation(), ESP.getFreeContStack(), g_globalConfig.lastUptime, WiFi.RSSI());
   uint32_t    stackFree;
   uint8_t     stackModule;
   const char* stackWhere;
@@ -646,6 +654,7 @@ void onTenMinuteTimer() {
            stackFree, stackModule == 0xFF ? "setup" : checkpointName(stackModule), stackWhere);
   }
   STACK_PROBE_LOG_NEW();   // diagnostic build only - see StackProbe.cpp
+  LOOP_TIMING_LOG();       // diagnostic build only - see LoopTiming.cpp
   uint32_t cleared = tcpTakeClearedCount();
   if (cleared > 0) {
     logMsg("[TCP] Cleared %u closed connections from TIME_WAIT in the last 10 min", cleared);

@@ -152,6 +152,7 @@ void setUp(void) {
   s_logCount   = 0;
   s_lastModule = 0xFF;   // the value the firmware boots with
   s_lastRssi   = 0;
+  s_lastLargestBlock = 0;
   s_stubHaveFirstFault = false;
   s_stubFirstFault     = FirstFault{};
   s_millis     = 0;
@@ -239,6 +240,7 @@ static void test_unknown_module_id_degrades_to_a_placeholder(void) {
 static void test_health_sample_interval_wrap_and_corruption(void) {
   espTestSetResetReason(REASON_WDT_RST);
   crashNoteRssi(-65);
+  crashNoteLargestBlock(9000);
   s_stubStackFree = 512;
   crashSampleLoop(0xfffffff0u);
   crashSampleLoop(0);
@@ -249,12 +251,21 @@ static void test_health_sample_interval_wrap_and_corruption(void) {
   TEST_ASSERT_TRUE(g_lastCrash.haveSample);
   TEST_ASSERT_EQUAL_UINT32(4984, g_lastCrash.sample.maxLoopMs);
   TEST_ASSERT_EQUAL_UINT32(512, g_lastCrash.sample.stackFree);
-  TEST_ASSERT_EQUAL_UINT32(12000, g_lastCrash.sample.largest);
+  TEST_ASSERT_EQUAL_UINT32(9000, g_lastCrash.sample.largest);
   TEST_ASSERT_EQUAL_INT(-65, g_lastCrash.sample.rssi);
   crashSampleLoop(9984);
   g_espRtcMem[HEALTH_OFFSET * 4] ^= 1;
   crashCaptureBoot();
   TEST_ASSERT_FALSE(g_lastCrash.haveSample);
+}
+
+// Each walk of the heap keeps interrupts off for its whole length, so the
+// five-second sample must never start one.
+static void test_health_sample_never_walks_the_heap(void) {
+  g_espHeapWalks = 0;
+  for (uint32_t ms = 0; ms <= 60000; ms += 1000) crashSampleLoop(ms);
+  TEST_ASSERT_TRUE(g_rtcWrites >= 12);   // samples were taken
+  TEST_ASSERT_EQUAL_UINT(0, g_espHeapWalks);
 }
 
 static void test_one_write_per_transition_including_init(void) {
@@ -938,6 +949,7 @@ int main(int, char**) {
   RUN_TEST(test_unknown_module_id_degrades_to_a_placeholder);
 
   RUN_TEST(test_health_sample_interval_wrap_and_corruption);
+  RUN_TEST(test_health_sample_never_walks_the_heap);
   RUN_TEST(test_one_write_per_transition_including_init);
   RUN_TEST(test_ring_wrap_preserves_neighbours_and_time_deltas);
   RUN_TEST(test_torn_event_does_not_bridge_gap);

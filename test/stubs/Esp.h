@@ -29,6 +29,8 @@
 
 static rst_info g_espResetInfo = { REASON_DEFAULT_RST, 0, 0, 0, 0, 0, 0 };
 static uint32_t g_espFreeHeap  = 24000;
+// Calls that walk the whole heap with interrupts off on the real chip
+static unsigned g_espHeapWalks = 0;
 // How many times ESP.restart() was called. The real one never returns; this
 // one does, so a test can check that a restart was asked for.
 static int      g_espRestarts  = 0;
@@ -47,8 +49,8 @@ class EspClass {
 public:
   struct rst_info* getResetInfoPtr() { return &g_espResetInfo; }
   uint32_t getFreeHeap()             { return g_espFreeHeap; }
-  uint32_t getMaxFreeBlockSize()     { return g_espFreeHeap / 2; }
-  uint8_t  getHeapFragmentation()    { return 0; }
+  uint32_t getMaxFreeBlockSize()     { g_espHeapWalks++; return g_espFreeHeap / 2; }
+  uint8_t  getHeapFragmentation()    { g_espHeapWalks++; return 0; }
   uint32_t getFreeContStack()        { return 1024; }
   void     wdtFeed()                 {}
   void     restart()                 { g_espRestarts++; }
