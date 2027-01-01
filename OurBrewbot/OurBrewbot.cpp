@@ -238,6 +238,10 @@ void setup() {
   checkpoint(CP_INIT_MQTT);
   initMqtt();
 
+  // First value for the crash record's health sample, until the ten-minute
+  // timer below refreshes it
+  crashNoteLargestBlock(ESP.getMaxFreeBlockSize());
+
   logMsg("[INIT] Setup complete");
 }
 
@@ -636,8 +640,10 @@ void onTenMinuteTimer() {
   // Health report. "Stack free" is the lowest amount of the 4 KB loop stack
   // that has been left unused since boot (a high-water mark). If it ever
   // reaches 0 the loop stack has overflowed into the WiFi SDK's stack below it.
+  uint32_t largestBlock = ESP.getMaxFreeBlockSize();
+  crashNoteLargestBlock(largestBlock);
   logMsg("[HEALTH] Free heap: %u bytes, Largest contiguous: %u bytes, Fragmentation: %u%% | Stack free: %u bytes | Uptime: %u min | WiFi RSSI: %d dBm",
-    ESP.getFreeHeap(), ESP.getMaxFreeBlockSize(), ESP.getHeapFragmentation(), ESP.getFreeContStack(), g_globalConfig.lastUptime, WiFi.RSSI());
+    ESP.getFreeHeap(), largestBlock, ESP.getHeapFragmentation(), ESP.getFreeContStack(), g_globalConfig.lastUptime, WiFi.RSSI());
   uint32_t    stackFree;
   uint8_t     stackModule;
   const char* stackWhere;

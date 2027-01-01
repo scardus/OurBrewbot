@@ -119,6 +119,13 @@ extern CrashInfo g_lastCrash;
 // can't safely ask the WiFi driver itself, so loop() hands it over once a
 // minute. Pass 0 when not connected.
 void crashNoteRssi(int32_t rssi);
+
+// Remember the largest free heap block for the health sample. Finding it means
+// walking the whole heap with interrupts off, which can upset the WiFi driver,
+// so it is measured at the end of setup() and then with the ten-minute
+// [HEALTH] line - never for each sample.
+void crashNoteLargestBlock(uint32_t bytes);
+
 // Pass the existing loop start time. The interval includes SDK work between passes.
 void crashSampleLoop(uint32_t now);
 

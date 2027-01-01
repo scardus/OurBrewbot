@@ -85,6 +85,9 @@ volatile uint8_t s_lastModule = 0xFF;
 // same reason as s_lastModule.
 volatile int32_t s_lastRssi = 0;
 
+// Last value passed to crashNoteLargestBlock(), for the health sample.
+uint32_t s_lastLargestBlock = 0;
+
 const char* const MODULE_NAMES[] = {
   "INIT",        // CP_INIT
   "WEB",         // CP_WEB
@@ -247,7 +250,14 @@ void crashNoteRssi(int32_t rssi) {
   s_lastRssi = rssi;
 }
 
-// One bounded sample per five seconds. No allocation, logging or WiFi calls.
+// Called from setup() and onTenMinuteTimer() in OurBrewbot.cpp.
+// cppcheck-suppress unusedFunction
+void crashNoteLargestBlock(uint32_t bytes) {
+  s_lastLargestBlock = bytes;
+}
+
+// One bounded sample per five seconds. No allocation, logging, WiFi calls or
+// heap walk (see crashNoteLargestBlock in Crash.h).
 // cppcheck-suppress unusedFunction
 void crashSampleLoop(uint32_t now) {
   if (!s_traceReady) return;
@@ -265,7 +275,7 @@ void crashSampleLoop(uint32_t now) {
   sample.ms = now;
   sample.uptimeSec = uptimeSeconds();
   sample.heap = ESP.getFreeHeap();
-  sample.largest = ESP.getMaxFreeBlockSize();
+  sample.largest = s_lastLargestBlock;
   sample.maxLoopMs = longest;
   longest = 0;
   uint8_t module;
@@ -373,7 +383,7 @@ static void logTrace(const CrashInfo& crashRec) {
   if (crashRec.haveSample) {
     const auto& h = crashRec.sample;
     logMsgL(SYSLOG_ERR,
-            "DEFERRED [SYS] Sample at %u ms: uptime %u s, heap %u, largest %u, stack min %u, max loop %u ms, cached RSSI %d",
+            "DEFERRED [SYS] Sample at %u ms: uptime %u s, heap %u, cached largest %u, stack min %u, max loop %u ms, cached RSSI %d",
             h.ms, h.uptimeSec, h.heap, h.largest, h.stackFree, h.maxLoopMs, (int)h.rssi);
   }
   if (crashRec.traceGap) logMsgL(SYSLOG_ERR, "DEFERRED [SYS] Incomplete RTC trace");
